@@ -13,6 +13,7 @@ permissions:
 jobs:
   windows:
     runs-on: windows-latest
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
       - uses: mlugg/setup-zig@v2
@@ -35,7 +36,8 @@ jobs:
         shell: pwsh
         run: |
           $setup = (Get-ChildItem build\TopClock-Setup-*.exe).FullName
-          Start-Process $setup -ArgumentList '/S' -Wait
+          # wait for the installer only: -Wait would also wait for the TopClock it starts
+          (Start-Process $setup -ArgumentList '/S' -PassThru).WaitForExit()
           $dir = "$env:LOCALAPPDATA\Programs\TopClock"
           if (-not (Test-Path "$dir\TopClock.exe")) { throw 'not installed' }
           Start-Process "$dir\Uninstall.exe" -ArgumentList '/S', "_?=$dir" -Wait
