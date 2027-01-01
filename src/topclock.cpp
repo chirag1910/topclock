@@ -20,8 +20,8 @@ const float H = 32.0f;            // notch height
 const float EAR = 10.0f;          // concave flare into the screen edge
 const float RADIUS = 15.0f;       // bottom corners
 const float BLUR_RADIUS = 8.0f;   // bottom corners when Windows draws them (Acrylic)
-const float PAD = 18.0f;          // side padding
-const float GAP = 22.0f;          // between the three groups
+const float PAD = 16.0f;          // side padding (8-point grid)
+const float GAP = 16.0f;          // between neighbouring items, the same everywhere
 const float BAR_W = 72.0f;        // hidden sliver
 const float BAR_H = 5.0f;
 const float MARGIN = 24.0f;       // window room for shadow and spring overshoot
@@ -76,6 +76,7 @@ ID2D1DCRenderTarget* g_rt;
 IDWriteTextFormat *g_fontTime, *g_fontSmall;
 ID2D1Bitmap* g_wallpaper;     // blurred slice of the desktop, for Mica
 HDC g_dc;
+bool g_menuOpen = false;
 Glass g_glass;
 int g_still = 0;              // glass frames since the backdrop last changed
 HBITMAP g_dib;
@@ -140,17 +141,10 @@ Places placeParts() {
         p.on[i] = g_show[i] && p.w[i] > 0;
         if (p.on[i]) { total += p.w[i] + (count ? GAP : 0); ++count; }
     }
-    if (count == PART_COUNT) { // date dead centre, equal room on both sides
-        float side = fmaxf(p.w[TIME], p.w[BATTERY]), half = p.w[DATE] / 2 + GAP + side;
-        p.x[TIME] = -half;
-        p.x[DATE] = -p.w[DATE] / 2;
-        p.x[BATTERY] = half - p.w[BATTERY];
-        total = half * 2;
-    } else {
-        float x = -total / 2;
-        for (int i = 0; i < PART_COUNT; ++i)
-            if (p.on[i]) { p.x[i] = x; x += p.w[i] + GAP; }
-    }
+    // laid out end to end, so the space between any two neighbours is identical
+    float x = -total / 2;
+    for (int i = 0; i < PART_COUNT; ++i)
+        if (p.on[i]) { p.x[i] = x; x += p.w[i] + GAP; }
     p.body = fmaxf(110.0f, ceilf(total + PAD * 2)); // stays big enough to right-click when empty
     return p;
 }
@@ -185,7 +179,7 @@ void armMinuteTimer() {
 }
 
 // ---------------------------------------------------------------- Glass
-bool glassShown() { return g_theme == GLASS && g_tuck.value < 0.5f && g_away.value < 0.98f; }
+bool glassShown() { return g_theme == GLASS && g_away.value < 0.98f; }
 
 // Glass reads the screen behind the notch, so the notch has to leave itself out of that reading. Windows only offers
 // this as "leave me out of all captures", screenshots included.
@@ -357,7 +351,7 @@ void render() {
     ID2D1PathGeometry* path = notchPath(n);
     if (!path) return;
     bool live = g_theme == ACRYLIC;
-    bool blurred = live && g_tuck.value < 0.5f && n.y + n.h > 6; // the sliver is too thin to blur
+    bool blurred = live && n.y + n.h > 3;
 
     RECT all = { 0, 0, g_pxW, g_pxH };
     g_rt->BindDC(g_dc, &all);
@@ -419,7 +413,7 @@ void render() {
         brush->SetColor(rgba(0x1c1c1e, 0.74f));
         g_rt->FillGeometry(path, brush);
     } else if (!blurred) {
-        brush->SetColor(rgba(g_theme == GLASS ? 0x2a2d33 : 0x1c1d21, 0.92f)); // sliver, or sliding away
+        brush->SetColor(rgba(g_theme == GLASS ? 0x2a2d33 : 0x1c1d21, 0.92f)); // sliding away
         g_rt->FillGeometry(path, brush);
     } else {
         // the ears lie outside the blur window, so tint them to match it
@@ -442,14 +436,10 @@ void render() {
         release(sheen);
         release(collection);
     }
-    // the hidden sliver is lifted to a soft grey so it can be found on a black background
+    // hairline rim; glass lights its own edge. The hidden bar gets a brighter one so it can be found on black.
     float sliver = fmaxf(0.0f, fminf(1.0f, g_tuck.value));
-    if (sliver > 0) {
-        brush->SetColor(rgba(0xffffff, 0.38f * sliver * sliver));
-        g_rt->FillGeometry(path, brush);
-    }
-    // hairline rim
-    brush->SetColor(rgba(0xffffff, glassShown() ? 0.0f : live ? 0.20f : g_theme == MICA ? 0.12f : 0.09f));
+    float rim = glassShown() ? 0.0f : live ? 0.20f : g_theme == MICA ? 0.12f : 0.09f;
+    brush->SetColor(rgba(0xffffff, rim + (0.34f - rim) * sliver));
     g_rt->DrawGeometry(path, brush, 1.0f);
 
     // content fades out early in the shrink and back in late in the growth
@@ -570,6 +560,7 @@ bool foregroundIsFullScreen() {
 }
 
 void raise() {
+    if (g_menuOpen) return; // raising the notch now would put it on top of its own menu
     SetWindowPos(g_main, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
 }
 
@@ -615,10 +606,15 @@ void showMenu() {
     AppendMenuW(menu, MF_STRING, CMD_QUIT, L"Quit TopClock");
     POINT p;
     GetCursorPos(&p);
+    g_menuOpen = true;
     SetForegroundWindow(g_main);
-    int cmd = TrackPopupMenu(menu, TPM_RETURNCMD | TPM_RIGHTBUTTON | TPM_CENTERALIGN, p.x, p.y, 0, g_main, nullptr);
+    // opens just under the notch (or the hidden bar), so neither ever covers the other
+    int below = g_monitor.top + (int)lroundf((notchNow().h + 6) * g_scale);
+    int cmd = TrackPopupMenu(menu, TPM_RETURNCMD | TPM_RIGHTBUTTON | TPM_CENTERALIGN, p.x, below, 0, g_main, nullptr);
+    g_menuOpen = false;
     PostMessageW(g_main, WM_NULL, 0, 0);
     DestroyMenu(menu);
+    raise();
 
     if (cmd == CMD_QUIT) DestroyWindow(g_main);
     else if (cmd == CMD_HIDE) {
