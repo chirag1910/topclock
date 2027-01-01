@@ -1,0 +1,54 @@
+name: Build
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: write # to publish the installer on a version tag
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: mlugg/setup-zig@v2
+        with:
+          version: 0.17.1
+      - name: Build
+        shell: pwsh
+        run: ./build.ps1
+      - name: Check that only Windows DLLs are needed
+        shell: pwsh
+        run: ./tools/check-deps.ps1
+      - name: Build the installer
+        shell: pwsh
+        run: |
+          $nsis = "${env:ProgramFiles(x86)}\NSIS\makensis.exe"
+          if (-not (Test-Path $nsis)) { choco install nsis -y --no-progress }
+          $version = if ($env:GITHUB_REF_TYPE -eq 'tag') { $env:GITHUB_REF_NAME.TrimStart('v') } else { '1.0.0' }
+          & $nsis "/DVERSION=$version" installer\topclock.nsi
+      - name: Install and uninstall it once
+        shell: pwsh
+        run: |
+          $setup = (Get-ChildItem build\TopClock-Setup-*.exe).FullName
+          Start-Process $setup -ArgumentList '/S' -Wait
+          $dir = "$env:LOCALAPPDATA\Programs\TopClock"
+          if (-not (Test-Path "$dir\TopClock.exe")) { throw 'not installed' }
+          Start-Process "$dir\Uninstall.exe" -ArgumentList '/S', "_?=$dir" -Wait
+          if (Test-Path "$dir\TopClock.exe") { throw 'not uninstalled' }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: TopClock
+          path: |
+            build/TopClock-Setup-*.exe
+            build/TopClock.exe
+      - name: Publish release
+        if: github.ref_type == 'tag'
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create $env:GITHUB_REF_NAME (Get-ChildItem build\TopClock-Setup-*.exe).FullName --generate-notes
