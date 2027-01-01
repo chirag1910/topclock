@@ -2,10 +2,8 @@ name: Build
 
 on:
   push:
-    branches: [main]
     tags: ['v*']
-  pull_request:
-  workflow_dispatch:
+  workflow_dispatch: # the "Run workflow" button, for a test build without releasing
 
 permissions:
   contents: write # to publish the installer on a version tag
